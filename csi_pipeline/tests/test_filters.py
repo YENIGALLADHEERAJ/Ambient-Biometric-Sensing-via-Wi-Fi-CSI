@@ -102,10 +102,13 @@ class TestDesignBandpassFilter(unittest.TestCase):
             design_bandpass_filter(config, fs_hz=20.0)
 
     def test_sos_rows_for_order_4(self):
-        """A 4th-order bandpass has 8 biquad sections (2 × order)."""
+        """scipy.signal.butter(N, bandpass, output='sos') returns N sections."""
         config = FilterConfig(lowcut_hz=0.1, highcut_hz=0.5, order=4)
         sos = design_bandpass_filter(config, fs_hz=20.0)
-        self.assertEqual(sos.shape[0], 2 * config.order)
+        # butter() with a bandpass type and output='sos' returns exactly N
+        # second-order sections (one per pole pair after the lowpass→bandpass
+        # frequency transformation collapses conjugate pairs).
+        self.assertEqual(sos.shape[0], config.order)
 
 
 # ---------------------------------------------------------------------------
@@ -133,11 +136,16 @@ class TestApplyBandpassFilter(unittest.TestCase):
         self.assertGreater(energy_out / energy_in, 0.5)
 
     def test_stopband_attenuated(self):
-        """A 5 Hz tone is well outside the passband and must be attenuated."""
+        """A 5 Hz tone is well outside the passband and must be attenuated.
+
+        We use 2000 samples (100 s at 20 Hz) so that sosfiltfilt's edge
+        transients are negligible relative to the total signal energy.
+        """
         fs = 20.0
+        n = 2000  # 100 s – transient region << total signal length
         config = FilterConfig(lowcut_hz=0.1, highcut_hz=0.5, order=4)
         sos = design_bandpass_filter(config, fs)
-        sig = self._make_signal(5.0, fs)
+        sig = self._make_signal(5.0, fs, n=n)
         filtered = apply_bandpass_filter(sig, sos)
         energy_in = np.sum(sig ** 2)
         energy_out = np.sum(filtered ** 2)

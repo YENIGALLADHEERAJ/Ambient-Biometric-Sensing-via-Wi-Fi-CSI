@@ -2,11 +2,11 @@
 run_pipeline.py
 ===============
 Command-line entry point that ties together the mock data generator,
-DSP pipeline, and optional visualisation in a single runnable script.
+DSP pipeline, feature extraction, and respiration-rate estimation.
 
 Typical usage
 -------------
-# 1. Generate mock data, run the pipeline, and save the filtered output:
+# 1. Generate mock data, run the full pipeline:
     python run_pipeline.py
 
 # 2. Use an existing CSV (skip data generation):
@@ -18,12 +18,8 @@ Typical usage
 # 4. Process only a subset of subcarriers for speed:
     python run_pipeline.py --subcarriers 0 1 2 3 4
 
-Design notes
-------------
-* All heavyweight imports (NumPy, SciPy, Matplotlib) happen inside the
-  functions that need them, keeping ``--help`` fast.
-* The script deliberately mirrors the ``generate_mock_data.py`` CLI so
-  data-generation options can be passed through end-to-end.
+# 5. Use mean fusion instead of PCA, force FFT estimator:
+    python run_pipeline.py --extraction-method mean --estimation-method fft
 """
 
 import argparse
@@ -42,7 +38,10 @@ if _PROJECT_ROOT not in sys.path:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Phase 1 Wi-Fi CSI DSP pipeline – generate, filter, and visualise.",
+        description=(
+            "Wi-Fi CSI Biometric Sensing Pipeline – "
+            "generate, filter, extract, and estimate respiration rate."
+        ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
@@ -56,7 +55,7 @@ def _parse_args() -> argparse.Namespace:
     gen_group.add_argument(
         "--input",
         default=os.path.join(_PROJECT_ROOT, "csi_pipeline", "data", "raw", "mock_csi.csv"),
-        help="Path to the raw CSI CSV (generated or real).",
+        help="Path to the raw CSI CSV (generated or real hardware capture).",
     )
     gen_group.add_argument(
         "--duration", type=float, default=60.0,
@@ -76,7 +75,7 @@ def _parse_args() -> argparse.Namespace:
     )
 
     # ---- filter flags ----------------------------------------------------
-    filt_group = parser.add_argument_group("Butterworth bandpass filter")
+    filt_group = parser.add_argument_group("Butterworth bandpass filter (Stage 2)")
     filt_group.add_argument(
         "--lowcut", type=float, default=0.1,
         help="Lower bandpass cutoff frequency (Hz).",
@@ -88,6 +87,21 @@ def _parse_args() -> argparse.Namespace:
     filt_group.add_argument(
         "--order", type=int, default=4,
         help="Butterworth filter order.",
+    )
+
+    # ---- feature / estimation flags -------------------------------------
+    dsp_group = parser.add_argument_group("Feature extraction & rate estimation (Stages 4–5)")
+    dsp_group.add_argument(
+        "--extraction-method",
+        choices=["pca", "mean"],
+        default="pca",
+        help="Subcarrier fusion method for Stage 4.",
+    )
+    dsp_group.add_argument(
+        "--estimation-method",
+        choices=["fft", "stft", "auto"],
+        default="auto",
+        help="Respiration rate estimation method for Stage 5.",
     )
 
     # ---- output flags ----------------------------------------------------
@@ -109,12 +123,12 @@ def _parse_args() -> argparse.Namespace:
     out_group.add_argument(
         "--plot",
         action="store_true",
-        help="Show diagnostic plots after filtering.",
+        help="Show diagnostic plots after the pipeline run.",
     )
     out_group.add_argument(
         "--save-plots",
         action="store_true",
-        help="Save diagnostic plots to data/processed/ instead of displaying.",
+        help="Save diagnostic plots to data/processed/ (non-interactive).",
     )
 
     return parser.parse_args()
@@ -143,7 +157,7 @@ def main() -> None:
         write_csv(rows, args.input)
 
     # ------------------------------------------------------------------ #
-    # Step 2 – run the DSP pipeline                                        #
+    # Step 2 – run the full pipeline (Stages 1–5)                          #
     # ------------------------------------------------------------------ #
     from csi_pipeline.pipeline.processor import run_pipeline
     from csi_pipeline.pipeline.filters import FilterConfig
@@ -154,19 +168,26 @@ def main() -> None:
         order=args.order,
     )
 
-    raw_frame = None  # will be loaded inside run_pipeline
-    filtered_frame = run_pipeline(
+    result = run_pipeline(
         csv_path=args.input,
         filter_config=fconfig,
         output_path=args.output,
         subcarrier_ids=args.subcarriers,
+        extraction_method=args.extraction_method,
+        estimation_method=args.estimation_method,
+        freq_band_hz=(args.lowcut, args.highcut),
         verbose=True,
     )
 
-    # Also load the raw frame for the comparison plot (re-uses cached CSV)
-    if args.plot or args.save_plots:
-        from csi_pipeline.pipeline.ingestion import load_csv
-        raw_frame = load_csv(args.input, subcarrier_ids=args.subcarriers)
+    # Print the final summary
+    print()
+    print("=" * 50)
+    print(f"  Respiration Rate : {result.estimate.rate_bpm:.1f} BPM")
+    print(f"  Frequency        : {result.estimate.rate_hz:.3f} Hz")
+    print(f"  Confidence       : {result.estimate.confidence:.1f}")
+    print(f"  Estimation method: {result.estimate.method}")
+    print("=" * 50)
+    print()
 
     # ------------------------------------------------------------------ #
     # Step 3 – (optional) visualise                                        #
@@ -177,33 +198,57 @@ def main() -> None:
             plot_frequency_spectrum,
             plot_subcarrier_heatmap,
         )
+        from csi_pipeline.utils.visualization_extras import (
+            plot_fused_signal,
+            plot_respiration_rate_over_time,
+        )
+        from csi_pipeline.pipeline.respiration_estimator import estimate_stft
 
         processed_dir = os.path.join(_PROJECT_ROOT, "csi_pipeline", "data", "processed")
-        sub_idx = int(filtered_frame.subcarrier_indices[0])
+        sub_idx = int(result.filtered_frame.subcarrier_indices[0])
+        show = args.plot and not args.save_plots
 
-        # Determine save paths (None if only showing interactively)
         def _sp(name: str):
             return os.path.join(processed_dir, name) if args.save_plots else None
 
-        show = args.plot and not args.save_plots
-
         plot_raw_vs_filtered(
-            raw_frame, filtered_frame,
+            result.raw_frame, result.filtered_frame,
             subcarrier_idx=sub_idx,
             show=show,
             save_path=_sp("raw_vs_filtered.png"),
         )
         plot_frequency_spectrum(
-            filtered_frame,
+            result.filtered_frame,
             subcarrier_idx=sub_idx,
             show=show,
             save_path=_sp("psd_filtered.png"),
         )
         plot_subcarrier_heatmap(
-            filtered_frame,
+            result.filtered_frame,
             show=show,
             save_path=_sp("heatmap_filtered.png"),
         )
+        plot_fused_signal(
+            result.extraction,
+            result.estimate,
+            show=show,
+            save_path=_sp("fused_signal.png"),
+        )
+
+        # STFT time-track (only when we have enough data)
+        try:
+            track = estimate_stft(
+                result.extraction.signal,
+                result.extraction.fs_hz,
+                freq_band_hz=(args.lowcut, args.highcut),
+            )
+            plot_respiration_rate_over_time(
+                track,
+                show=show,
+                save_path=_sp("rate_over_time.png"),
+            )
+        except ValueError:
+            pass  # Signal too short for STFT window – skip the time-track plot
 
     print("Done.")
 
