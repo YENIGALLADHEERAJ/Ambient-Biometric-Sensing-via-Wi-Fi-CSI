@@ -360,6 +360,69 @@ def estimate_respiration(
 
 
 # ---------------------------------------------------------------------------
+# Heart-rate estimation (cardiac band: 0.8 – 2.5 Hz)
+# ---------------------------------------------------------------------------
+
+def estimate_heart_rate(
+    signal: np.ndarray,
+    fs_hz: float,
+    freq_band_hz: tuple[float, float] = (0.8, 2.5),
+    method: Literal["fft", "stft", "auto"] = "auto",
+) -> RespirationEstimate:
+    """
+    Estimate heart rate from a cardiac-band 1-D signal.
+
+    This is a convenience wrapper around :func:`estimate_respiration` with
+    the default ``freq_band_hz`` set to the cardiac range (0.8 – 2.5 Hz,
+    corresponding to 48 – 150 BPM).
+
+    The returned :class:`RespirationEstimate` uses the same data structure as
+    the respiratory estimator, with ``rate_bpm`` expressing heart rate in
+    beats per minute.
+
+    Parameters
+    ----------
+    signal : np.ndarray, shape (T,)
+        Zero-mean 1-D cardiac signal (output of
+        :func:`~pipeline.feature_extraction.extract_cardiac_features`).
+    fs_hz : float
+        Sampling frequency (Hz).  Must be at least ``2 × 2.5 = 5 Hz``.
+    freq_band_hz : tuple[float, float]
+        ``(low, high)`` Hz search band.  Default (0.8, 2.5) covers the
+        full physiological heart-rate range.
+    method : {'fft', 'stft', 'auto'}
+        Estimation strategy (same semantics as :func:`estimate_respiration`).
+
+    Returns
+    -------
+    RespirationEstimate
+        ``rate_bpm`` is the estimated heart rate in BPM;
+        ``method`` will be prefixed with ``'cardiac_'``.
+
+    Raises
+    ------
+    ValueError
+        If ``fs_hz < 2 × freq_band_hz[1]`` (signal too low-rate for cardiac).
+    """
+    nyquist = fs_hz / 2.0
+    if freq_band_hz[1] >= nyquist:
+        raise ValueError(
+            f"Cardiac upper band ({freq_band_hz[1]} Hz) must be < Nyquist "
+            f"({nyquist} Hz).  Increase sampling rate or lower the band."
+        )
+
+    estimate = estimate_respiration(signal, fs_hz, freq_band_hz, method)
+    # Tag the method string so callers can distinguish cardiac from respiratory
+    return RespirationEstimate(
+        rate_hz=estimate.rate_hz,
+        rate_bpm=estimate.rate_bpm,
+        confidence=estimate.confidence,
+        method=f"cardiac_{estimate.method}",
+        freq_band_hz=estimate.freq_band_hz,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 

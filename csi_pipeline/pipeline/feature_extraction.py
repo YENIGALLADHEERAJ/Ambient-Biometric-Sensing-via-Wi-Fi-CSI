@@ -164,6 +164,57 @@ def extract_features(
     )
 
 
+def extract_cardiac_features(
+    frame: CSIFrame,
+    method: Literal["pca", "mean"] = "pca",
+) -> "ExtractionResult":
+    """
+    Fuse all subcarriers of a cardiac-band filtered :class:`CSIFrame` into
+    a single 1-D heart-rate signal.
+
+    Phase-domain features are used by default because chest wall displacement
+    from heartbeats is ~10× smaller than from breathing, making the phase
+    channel (more sensitive to small path-length changes) superior to amplitude
+    for cardiac detection.
+
+    Parameters
+    ----------
+    frame : CSIFrame
+        Cardiac-band filtered CSI data (output of
+        :func:`~pipeline.filters.filter_cardiac_csi_frame`).
+    method : {'pca', 'mean'}
+        Fusion strategy applied to the **phase** matrix.
+
+    Returns
+    -------
+    ExtractionResult
+        Fused 1-D cardiac signal and metadata.  The ``method`` field has the
+        prefix ``'cardiac_'`` appended so it is distinguishable from the
+        respiratory ``ExtractionResult``.
+    """
+    # Phase domain is preferred for cardiac — see module docstring
+    matrix = frame.phase   # shape (T, K)
+
+    if method == "pca":
+        fused, evr = _pca_fuse(matrix)
+    elif method == "mean":
+        fused = _mean_fuse(matrix)
+        evr = None
+    else:
+        raise ValueError(f"method must be 'pca' or 'mean', got {method!r}.")
+
+    fused = fused - fused.mean()
+
+    return ExtractionResult(
+        signal=fused,
+        timestamps=frame.timestamps.copy(),
+        fs_hz=frame.fs_hz,
+        method=f"cardiac_{method}",
+        explained_variance_ratio=evr,
+        n_subcarriers=frame.n_subcarriers,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fusion strategies
 # ---------------------------------------------------------------------------
