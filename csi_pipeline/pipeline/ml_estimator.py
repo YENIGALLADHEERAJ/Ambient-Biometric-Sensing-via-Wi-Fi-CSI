@@ -205,8 +205,13 @@ def extract_spectral_features(
     peak_idx = int(np.argmax(band_psd))
     dominant_hz = float(band_f[peak_idx])
 
-    # Feature 1: FFT confidence (peak / mean)
-    fft_confidence = float(band_psd[peak_idx] / (band_psd.mean() + 1e-12))
+    # Feature 1: FFT confidence (peak / noise-floor mean)
+    if len(band_psd) >= 2:
+        peak_power = float(band_psd[peak_idx])
+        noise_floor_mean = float((band_psd.sum() - peak_power) / (len(band_psd) - 1))
+        fft_confidence = float(peak_power / (noise_floor_mean + 1e-12))
+    else:
+        fft_confidence = 1.0
 
     # Feature 2: spectral entropy
     p = band_psd / (band_psd.sum() + 1e-12)
